@@ -34,7 +34,6 @@ jobs:
             defaultConfig { applicationId 'kz.bot.math'; minSdk 30; targetSdk 34; versionCode 1; versionName '1.0' }
             compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
           }
-          dependencies { implementation 'com.google.mlkit:text-recognition:16.0.1' }
           EOF
           mkdir -p app/src/main
           cat > app/src/main/AndroidManifest.xml <<'EOF'
@@ -116,17 +115,12 @@ jobs:
           import android.view.Display;
           import android.view.accessibility.AccessibilityEvent;
           import android.view.accessibility.AccessibilityNodeInfo;
-          import com.google.mlkit.vision.common.InputImage;
-          import com.google.mlkit.vision.text.TextRecognition;
-          import com.google.mlkit.vision.text.TextRecognizer;
-          import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
           import java.util.regex.*;
 
           public class BotService extends AccessibilityService {
             private static final String GAME = "com.winrgames.brainbattle";
             private static final float[][] BUTTONS = {{.314f,.608f},{.685f,.608f},{.314f,.723f},{.685f,.723f}};
             private final Handler handler = new Handler(Looper.getMainLooper());
-            private TextRecognizer ocr;
             private final Runnable loop = this::step;
 
             private void save(String key, String value) {
@@ -145,8 +139,6 @@ jobs:
               });
               save("error", "жоқ");
               save("status", "қызмет қосылды, ойын күтілуде");
-              try { ocr = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS); }
-              catch (Throwable e) { save("error", android.util.Log.getStackTraceString(e)); return; }
               handler.post(loop);
             }
             @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
@@ -168,61 +160,48 @@ jobs:
                   Bitmap hw = Bitmap.wrapHardwareBuffer(r.getHardwareBuffer(), r.getColorSpace());
                   Bitmap bmp = hw.copy(Bitmap.Config.ARGB_8888, false);
                   r.getHardwareBuffer().close();
-                  readQuestion(bmp);
+                  solve(bmp);
                   } catch (Throwable e) { fail(e); }
                 }
                 @Override public void onFailure(int code) { save("status", "экран түсірілмеді, код " + code); next(340); }
               });
             }
 
-            // Мәтінді ақ фонда қара етіп шығарады
-            private Bitmap clean(Bitmap src, float l, float t, float r, float b, boolean whiteText) {
+            private static boolean[][] ink(Bitmap src, float l, float t, float r, float b, boolean white) {
               int x = (int)(l*src.getWidth()), y = (int)(t*src.getHeight());
               int w = (int)((r-l)*src.getWidth()), h = (int)((b-t)*src.getHeight());
               int[] p = new int[w*h];
               src.getPixels(p, 0, w, x, y, w, h);
+              boolean[][] out = new boolean[h][w];
               for (int i = 0; i < p.length; i++) {
-                int max = Math.max(Color.red(p[i]), Math.max(Color.green(p[i]), Color.blue(p[i])));
-                int min = Math.min(Color.red(p[i]), Math.min(Color.green(p[i]), Color.blue(p[i])));
-                boolean ink = whiteText ? min > 200 : max < 60;
-                p[i] = ink ? Color.BLACK : Color.WHITE;
+                int red = Color.red(p[i]), green = Color.green(p[i]), blue = Color.blue(p[i]);
+                out[i/w][i%w] = white ? Math.min(red, Math.min(green, blue)) > 200
+                                      : Math.max(red, Math.max(green, blue)) < 60;
               }
-              return Bitmap.createBitmap(p, w, h, Bitmap.Config.ARGB_8888);
+              return out;
             }
 
-            private void readQuestion(Bitmap screen) {
-              Bitmap q = clean(screen, .12f, .40f, .88f, .49f, true);
-              ocr.process(InputImage.fromBitmap(q, 0)).addOnSuccessListener(t -> {
-                String s = t.getText().replaceAll("\\s", "")
-                    .replace('x','*').replace('X','*').replace('×','*')
-                    .replace('÷','/').replace(':','/').replace('−','-').replace('–','-');
-                Matcher m = Pattern.compile("(\\d{1,4})([+\\-*/])(\\d{1,4})").matcher(s);
-                if (!m.find()) { save("status", "есеп оқылмады: [" + s + "]"); next(340); return; }
-                int a = Integer.parseInt(m.group(1)), b = Integer.parseInt(m.group(3));
-                char op = m.group(2).charAt(0);
-                if (op == '/' && b == 0) { next(340); return; }
-                int res = op == '+' ? a+b : op == '-' ? a-b : op == '*' ? a*b : a/b;
-                readButton(screen, 0, String.valueOf(res));
-              }).addOnFailureListener(e -> next(340));
+            private void solve(Bitmap screen) {
+              String q = Reader.read(ink(screen, .07f, .40f, .93f, .49f, true));
+              Matcher m = Pattern.compile("^(-?\\d{1,4})([+\\-*/])(\\d{1,4})=").matcher(q);
+              if (!m.find()) { save("status", "есеп оқылмады: [" + q + "]"); next(340); return; }
+              long a = Long.parseLong(m.group(1)), b = Long.parseLong(m.group(3));
+              char op = m.group(2).charAt(0);
+              if (op == '/' && b == 0) { next(340); return; }
+              long res = op == '+' ? a+b : op == '-' ? a-b : op == '*' ? a*b : a/b;
+              String seen = "";
+              for (float[] p : BUTTONS) {
+                String v = Reader.read(ink(screen, p[0]-.13f, p[1]-.033f, p[0]+.13f, p[1]+.033f, false));
+                seen += " " + v;
+                if (v.equals(String.valueOf(res))) {
+                  save("status", "басылды: " + q + res);
+                  tap(p[0]*screen.getWidth(), p[1]*screen.getHeight());
+                  return;
+                }
+              }
+              save("status", "жауап табылмады: " + q + res + " | батырмалар:" + seen);
+              next(340);
             }
-
-            private void readButton(Bitmap screen, int i, String answer) {
-              if (i >= BUTTONS.length) { save("status", "жауап батырмасы танылмады: " + answer); next(340); return; }
-              float x = BUTTONS[i][0], y = BUTTONS[i][1];
-              Bitmap one = clean(screen, x-.13f, y-.033f, x+.13f, y+.033f, false);
-              // Жалғыз цифр нашар танылады, сондықтан үш рет қатар қоямыз
-              Bitmap three = Bitmap.createBitmap(one.getWidth()*3, one.getHeight(), Bitmap.Config.ARGB_8888);
-              Canvas c = new Canvas(three);
-              c.drawColor(Color.WHITE);
-              for (int k = 0; k < 3; k++) c.drawBitmap(one, k*one.getWidth(), 0, null);
-              ocr.process(InputImage.fromBitmap(three, 0)).addOnSuccessListener(t -> {
-                String s = t.getText().replaceAll("\\s", "").replace('O','0').replace('l','1').replace('I','1');
-                if (s.equals(answer + answer + answer)) save("status", "басылды: " + answer);
-                if (s.equals(answer + answer + answer)) tap(x*screen.getWidth(), y*screen.getHeight());
-                else readButton(screen, i+1, answer);
-              }).addOnFailureListener(e -> next(340));
-            }
-
             private void tap(float x, float y) {
               if (!inGame()) { next(1000); return; }
               Path path = new Path();
@@ -230,6 +209,75 @@ jobs:
               dispatchGesture(new GestureDescription.Builder()
                   .addStroke(new GestureDescription.StrokeDescription(path, 0, 50)).build(), null, null);
               next(350);
+            }
+          }
+          EOF
+          mkdir -p app/src/main/java/kz/bot/math
+          cat > app/src/main/java/kz/bot/math/Reader.java <<'EOF'
+          package kz.bot.math;
+
+          import java.util.ArrayList;
+
+          // Ойынның пиксельді шрифтін танитын бөлім
+          public class Reader {
+            // 0-9, +, x, / : әрқайсысы 10x10 тор (10 биттік сандар)
+            static final String CH = "0123456789+*/";
+            static final String[] T = {
+              "XXXXXXXXXX XXXXXXXXXX XXX....XXX XXX....XXX XXX....XXX XXX....XXX XXX....XXX XXX....XXX XXXXXXXXXX XXXXXXXXXX",
+              "..XXXXX... ..XXXXX... ...XXXX... ...XXXX... ...XXXX... ...XXXX... ...XXXX... ...XXXX... XXXXXXXXXX XXXXXXXXXX",
+              "XXXXXXXXXX XXXXXXXXXX XXX....XXX .......XXX .......XXX XXXXXXXXXX XXXXXXXXXX XXX....... XXXXXXXXXX XXXXXXXXXX",
+              "XXXXXXXXXX .......XXX .......XXX ..XXXXXX.. ..XXXXXX.. .......XXX .......XXX .......XXX .......XXX XXXXXXXXXX",
+              "XXX....XXX XXX....XXX XXX....XXX XXX....XXX XXX....XXX XXXXXXXXXX XXXXXXXXXX .......XXX .......XXX .......XXX",
+              "XXXXXXXXXX XXXXXXXXXX XXX....... XXX....... XXXXXXXXXX XXXXXXXXXX .......XXX XXX....XXX XXXXXXXXXX XXXXXXXXXX",
+              "XXXXXXXXXX XXXXXXXXXX XXX....... XXX....... XXXXXXXXXX XXXXXXXXXX XXX....XXX XXX....XXX XXXXXXXXXX XXXXXXXXXX",
+              "XXXXXXXXXX XXXXXXXXXX XXX....XXX .......XXX .......XXX .......XXX .......XXX .......XXX .......XXX .......XXX",
+              "XXXXXXXXXX XXX....XXX XXX....XXX XXX....XXX XXXXXXXXXX XXXXXXXXXX XXX....XXX XXX....XXX XXX....XXX XXXXXXXXXX",
+              "XXXXXXXXXX XXXXXXXXXX XXX....XXX XXX....XXX XXXXXXXXXX XXXXXXXXXX .......XXX .......XXX XXXXXXXXXX XXXXXXXXXX",
+              "....XX.... ....XX.... ....XX.... ....XX.... XXXXXXXXXX XXXXXXXXXX ....XX.... ....XX.... ....XX.... ....XX....",
+              "XX......XX XXX....XXX .XXX..XXX. ..XXXXXX.. ...XXXX... ...XXXX... ..XXXXXX.. .XXX..XXX. XXX....XXX XX......XX",
+              ".......XXX .......XXX ......XXX. .....XXX.. ....XXX... ...XXX.... ..XXX..... .XXX...... XXX....... XXX......."
+            };
+
+            // ink[y][x] = true болса, бұл символдың пикселі
+            public static String read(boolean[][] ink) {
+              int h = ink.length, w = ink[0].length;
+              boolean[] col = new boolean[w];
+              for (int x = 0; x < w; x++)
+                for (int y = 0; y < h; y++) if (ink[y][x]) { col[x] = true; break; }
+              StringBuilder out = new StringBuilder();
+              int x = 0;
+              while (x < w) {
+                if (!col[x]) { x++; continue; }
+                int a = x;
+                while (x < w && col[x]) x++;
+                int top = h, bot = 0;
+                for (int y = 0; y < h; y++)
+                  for (int i = a; i < x; i++)
+                    if (ink[y][i]) { top = Math.min(top, y); bot = y + 1; break; }
+                int gw = x - a, gh = bot - top;
+                if (gw < 8 && gh < 8) continue;
+                char c = glyph(ink, a, top, gw, gh);
+                if (c != 0) out.append(c);
+              }
+              return out.toString();
+            }
+
+            private static char glyph(boolean[][] ink, int left, int top, int w, int h) {
+              boolean[] g = new boolean[100];
+              for (int r = 0; r < 10; r++)
+                for (int k = 0; k < 10; k++)
+                  g[r*10+k] = ink[top + (int)((r+.5)*h/10)][left + (int)((k+.5)*w/10)];
+              if (h < w * 0.4) return '-';
+              if (w < h * 0.45) return '/';               // қос нүкте
+              if (h < w * 0.8) return g[45] ? '/' : '=';  // бөлу не теңдік
+              int best = 101; char c = '?';
+              for (int n = 0; n < T.length; n++) {
+                String t = T[n].replace(" ", "");
+                int d = 0;
+                for (int i = 0; i < 100; i++) if (g[i] != (t.charAt(i) == 'X')) d++;
+                if (d < best) { best = d; c = CH.charAt(n); }
+              }
+              return best <= 22 ? c : '?';
             }
           }
           EOF

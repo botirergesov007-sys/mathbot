@@ -115,7 +115,6 @@ jobs:
           import android.view.Display;
           import android.view.accessibility.AccessibilityEvent;
           import android.view.accessibility.AccessibilityNodeInfo;
-          import java.util.regex.*;
 
           public class BotService extends AccessibilityService {
             private static final String GAME = "com.winrgames.brainbattle";
@@ -183,23 +182,21 @@ jobs:
 
             private void solve(Bitmap screen) {
               String q = Reader.read(ink(screen, .07f, .40f, .93f, .49f, true));
-              Matcher m = Pattern.compile("^(-?\\d{1,4})([+\\-*/])(\\d{1,4})=").matcher(q);
-              if (!m.find()) { save("status", "есеп оқылмады: [" + q + "]"); next(340); return; }
-              long a = Long.parseLong(m.group(1)), b = Long.parseLong(m.group(3));
-              char op = m.group(2).charAt(0);
-              if (op == '/' && b == 0) { next(340); return; }
-              long res = op == '+' ? a+b : op == '-' ? a-b : op == '*' ? a*b : a/b;
-              String seen = "";
-              for (float[] p : BUTTONS) {
-                String v = Reader.read(ink(screen, p[0]-.13f, p[1]-.033f, p[0]+.13f, p[1]+.033f, false));
-                seen += " " + v;
-                if (v.equals(String.valueOf(res))) {
-                  save("status", "басылды: " + q + res);
-                  tap(p[0]*screen.getWidth(), p[1]*screen.getHeight());
-                  return;
-                }
+              java.util.List<Long> answers = Solver.answers(q);
+              if (answers.isEmpty()) { save("status", "есеп оқылмады: [" + q + "]"); next(340); return; }
+              String[] seen = new String[BUTTONS.length];
+              for (int i = 0; i < BUTTONS.length; i++) {
+                float[] p = BUTTONS[i];
+                seen[i] = Reader.read(ink(screen, p[0]-.13f, p[1]-.033f, p[0]+.13f, p[1]+.033f, false));
               }
-              save("status", "жауап табылмады: " + q + res + " | батырмалар:" + seen);
+              for (long res : answers)
+                for (int i = 0; i < BUTTONS.length; i++)
+                  if (seen[i].equals(String.valueOf(res))) {
+                    save("status", "басылды: " + q + res);
+                    tap(BUTTONS[i][0]*screen.getWidth(), BUTTONS[i][1]*screen.getHeight());
+                    return;
+                  }
+              save("status", "жауап табылмады: " + q + answers + " | батырмалар: " + String.join(" ", seen));
               next(340);
             }
             private void tap(float x, float y) {
@@ -209,6 +206,57 @@ jobs:
               dispatchGesture(new GestureDescription.Builder()
                   .addStroke(new GestureDescription.StrokeDescription(path, 0, 50)).build(), null, null);
               next(350);
+            }
+          }
+          EOF
+          mkdir -p app/src/main/java/kz/bot/math
+          cat > app/src/main/java/kz/bot/math/Solver.java <<'EOF'
+          package kz.bot.math;
+
+          import java.util.*;
+
+          // Есепті шығарады: бірнеше амал болса, алдымен көбейту мен бөлу
+          public class Solver {
+            public static List<Long> answers(String q) {
+              List<Long> out = new ArrayList<>();
+              int eq = q.indexOf('=');
+              if (eq < 1) return out;
+              expand(q.substring(0, eq).toCharArray(), 0, out);
+              return out;
+            }
+
+            // Танылмаған белгі болса, көбейту мен бөлуді кезекпен тексереді
+            private static void expand(char[] e, int i, List<Long> out) {
+              if (i == e.length) {
+                Long v = eval(new String(e));
+                if (v != null && !out.contains(v)) out.add(v);
+                return;
+              }
+              char c = e[i];
+              if (c == '?' || c == '*' || c == '/') {
+                for (char o : (c == '/' ? "/*" : "*/").toCharArray()) { e[i] = o; expand(e, i+1, out); }
+                e[i] = c;
+              } else expand(e, i+1, out);
+            }
+
+            private static Long eval(String s) {
+              if (!s.matches("-?\\d{1,6}([+\\-*/]\\d{1,6})+")) return null;
+              long sum = 0, term = 0, num = 0;
+              char add = '+', mul = 0;
+              int i = s.charAt(0) == '-' ? 1 : 0;
+              if (i == 1) add = '-';
+              for (; i <= s.length(); i++) {
+                char c = i < s.length() ? s.charAt(i) : '+';
+                if (Character.isDigit(c)) { num = num*10 + (c - '0'); continue; }
+                if (mul == '*') term *= num;
+                else if (mul == '/') { if (num == 0 || term % num != 0) return null; term /= num; }
+                else term = num;
+                num = 0;
+                if (c == '*' || c == '/') { mul = c; continue; }
+                sum += add == '+' ? term : -term;
+                add = c; mul = 0;
+              }
+              return sum;
             }
           }
           EOF
@@ -223,16 +271,16 @@ jobs:
             // 0-9, +, x, / : әрқайсысы 10x10 тор (10 биттік сандар)
             static final String CH = "0123456789+*/";
             static final String[] T = {
-              "XXXXXXXXXX XXXXXXXXXX XXX....XXX XXX....XXX XXX....XXX XXX....XXX XXX....XXX XXX....XXX XXXXXXXXXX XXXXXXXXXX",
-              "..XXXXX... ..XXXXX... ...XXXX... ...XXXX... ...XXXX... ...XXXX... ...XXXX... ...XXXX... XXXXXXXXXX XXXXXXXXXX",
-              "XXXXXXXXXX XXXXXXXXXX XXX....XXX .......XXX .......XXX XXXXXXXXXX XXXXXXXXXX XXX....... XXXXXXXXXX XXXXXXXXXX",
-              "XXXXXXXXXX .......XXX .......XXX ..XXXXXX.. ..XXXXXX.. .......XXX .......XXX .......XXX .......XXX XXXXXXXXXX",
+              "XXXXXXXXXX XXX....XXX XXX....XXX XXX.XX.XXX XXX.XX.XXX XXX.XX.XXX XXX.XX.XXX XXX....XXX XXX....XXX XXXXXXXXXX",
+              "..XXXXX... ...XXXX... ...XXXX... ...XXXX... ...XXXX... ...XXXX... ...XXXX... ...XXXX... ...XXXX... XXXXXXXXXX",
+              "XXXXXXXXXX XXXX..XXXX XXX....XXX .......XXX .......XXX XXXXXXXXXX XXXXXXXXXX XXX....... XXXX...... XXXXXXXXXX",
+              "XXXXXXXXXX ......XXXX .......XXX ..XXXXXX.. ..XXXXXX.. .......XXX .......XXX .......XXX .......XXX XXXXXXXXXX",
               "XXX....XXX XXX....XXX XXX....XXX XXX....XXX XXX....XXX XXXXXXXXXX XXXXXXXXXX .......XXX .......XXX .......XXX",
-              "XXXXXXXXXX XXXXXXXXXX XXX....... XXX....... XXXXXXXXXX XXXXXXXXXX .......XXX XXX....XXX XXXXXXXXXX XXXXXXXXXX",
-              "XXXXXXXXXX XXXXXXXXXX XXX....... XXX....... XXXXXXXXXX XXXXXXXXXX XXX....XXX XXX....XXX XXXXXXXXXX XXXXXXXXXX",
-              "XXXXXXXXXX XXXXXXXXXX XXX....XXX .......XXX .......XXX .......XXX .......XXX .......XXX .......XXX .......XXX",
-              "XXXXXXXXXX XXX....XXX XXX....XXX XXX....XXX XXXXXXXXXX XXXXXXXXXX XXX....XXX XXX....XXX XXX....XXX XXXXXXXXXX",
-              "XXXXXXXXXX XXXXXXXXXX XXX....XXX XXX....XXX XXXXXXXXXX XXXXXXXXXX .......XXX .......XXX XXXXXXXXXX XXXXXXXXXX",
+              "XXXXXXXXXX XXXX...... XXX....... XXXXXXXXXX XXXXXXXXXX .......XXX .......XXX XXX....XXX XXX....XXX XXXXXXXXXX",
+              "XXXXXXXXXX XXXX....XX XXX....... XXXXXXXXXX XXXXXXXXXX XXX....XXX XXX....XXX XXX....XXX XXXX..XXXX XXXXXXXXXX",
+              "XXXXXXXXXX .......XXX .......XXX .....XXX.. .....XXX.. ...XXXX... ...XXXX... ..XXX..... ..XXX..... ..XXX.....",
+              "XXXXXXXXXX XXX....XXX XXX....XXX ..XXXXXX.. ..XXXXXX.. XXX....XXX XXX....XXX XXX....XXX XXXX...XXX XXXXXXXXXX",
+              "XXXXXXXXXX XXXX..XXXX XXX....XXX XXX....XXX XXX....XXX XXXXXXXXXX XXXXXXXXXX .......XXX .......XXX XXXXXXXXXX",
               "....XX.... ....XX.... ....XX.... ....XX.... XXXXXXXXXX XXXXXXXXXX ....XX.... ....XX.... ....XX.... ....XX....",
               "XX......XX XXX....XXX .XXX..XXX. ..XXXXXX.. ...XXXX... ...XXXX... ..XXXXXX.. .XXX..XXX. XXX....XXX XX......XX",
               ".......XXX .......XXX ......XXX. .....XXX.. ....XXX... ...XXX.... ..XXX..... .XXX...... XXX....... XXX......."
@@ -270,6 +318,9 @@ jobs:
               if (h < w * 0.4) return '-';
               if (w < h * 0.45) return '/';               // қос нүкте
               if (h < w * 0.8) return g[45] ? '/' : '=';  // бөлу не теңдік
+              int mid = 0, gap = 0;                        // ÷ белгісі
+              for (int k = 0; k < 10; k++) { if (g[40+k] || g[50+k]) mid++; if (g[20+k] || g[70+k]) gap++; }
+              if (mid == 10 && gap == 0) return '/';
               int best = 101; char c = '?';
               for (int n = 0; n < T.length; n++) {
                 String t = T[n].replace(" ", "");

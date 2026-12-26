@@ -1,4 +1,4 @@
-
+name: Build APK
 on: [push, workflow_dispatch]
 jobs:
   build:
@@ -71,15 +71,36 @@ jobs:
           import android.content.Intent;
           import android.os.Bundle;
           import android.provider.Settings;
+          import android.content.SharedPreferences;
           import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
 
           public class MainActivity extends Activity {
+            private TextView info;
             @Override protected void onCreate(Bundle b) {
               super.onCreate(b);
               Button btn = new Button(this);
               btn.setText("MathBot қызметін қосу");
               btn.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
-              setContentView(btn);
+              info = new TextView(this);
+              info.setTextSize(14);
+              info.setTextIsSelectable(true);
+              info.setPadding(32, 32, 32, 32);
+              LinearLayout box = new LinearLayout(this);
+              box.setOrientation(LinearLayout.VERTICAL);
+              box.addView(btn);
+              box.addView(info);
+              ScrollView scroll = new ScrollView(this);
+              scroll.addView(box);
+              setContentView(scroll);
+            }
+            @Override protected void onResume() {
+              super.onResume();
+              SharedPreferences p = getSharedPreferences("log", MODE_PRIVATE);
+              info.setText("КҮЙІ: " + p.getString("status", "қызмет әлі қосылмаған")
+                  + "\n\nҚАТЕ: " + p.getString("error", "жоқ"));
             }
           }
           EOF
@@ -108,8 +129,24 @@ jobs:
             private TextRecognizer ocr;
             private final Runnable loop = this::step;
 
+            private void save(String key, String value) {
+              getSharedPreferences("log", MODE_PRIVATE).edit().putString(key, value).commit();
+            }
+            private void fail(Throwable e) {
+              save("error", android.util.Log.getStackTraceString(e));
+              next(1000);
+            }
+
             @Override protected void onServiceConnected() {
-              ocr = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+              Thread.UncaughtExceptionHandler old = Thread.getDefaultUncaughtExceptionHandler();
+              Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+                save("error", android.util.Log.getStackTraceString(e));
+                if (old != null) old.uncaughtException(t, e);
+              });
+              save("error", "жоқ");
+              save("status", "қызмет қосылды, ойын күтілуде");
+              try { ocr = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS); }
+              catch (Throwable e) { save("error", android.util.Log.getStackTraceString(e)); return; }
               handler.post(loop);
             }
             @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
@@ -127,12 +164,14 @@ jobs:
               if (!inGame()) { next(1000); return; }
               takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
                 @Override public void onSuccess(ScreenshotResult r) {
+                  try {
                   Bitmap hw = Bitmap.wrapHardwareBuffer(r.getHardwareBuffer(), r.getColorSpace());
                   Bitmap bmp = hw.copy(Bitmap.Config.ARGB_8888, false);
                   r.getHardwareBuffer().close();
                   readQuestion(bmp);
+                  } catch (Throwable e) { fail(e); }
                 }
-                @Override public void onFailure(int code) { next(340); }
+                @Override public void onFailure(int code) { save("status", "экран түсірілмеді, код " + code); next(340); }
               });
             }
 
@@ -158,7 +197,7 @@ jobs:
                     .replace('x','*').replace('X','*').replace('×','*')
                     .replace('÷','/').replace(':','/').replace('−','-').replace('–','-');
                 Matcher m = Pattern.compile("(\\d{1,4})([+\\-*/])(\\d{1,4})").matcher(s);
-                if (!m.find()) { next(340); return; }
+                if (!m.find()) { save("status", "есеп оқылмады: [" + s + "]"); next(340); return; }
                 int a = Integer.parseInt(m.group(1)), b = Integer.parseInt(m.group(3));
                 char op = m.group(2).charAt(0);
                 if (op == '/' && b == 0) { next(340); return; }
@@ -168,7 +207,7 @@ jobs:
             }
 
             private void readButton(Bitmap screen, int i, String answer) {
-              if (i >= BUTTONS.length) { next(340); return; }
+              if (i >= BUTTONS.length) { save("status", "жауап батырмасы танылмады: " + answer); next(340); return; }
               float x = BUTTONS[i][0], y = BUTTONS[i][1];
               Bitmap one = clean(screen, x-.13f, y-.033f, x+.13f, y+.033f, false);
               // Жалғыз цифр нашар танылады, сондықтан үш рет қатар қоямыз
@@ -178,6 +217,7 @@ jobs:
               for (int k = 0; k < 3; k++) c.drawBitmap(one, k*one.getWidth(), 0, null);
               ocr.process(InputImage.fromBitmap(three, 0)).addOnSuccessListener(t -> {
                 String s = t.getText().replaceAll("\\s", "").replace('O','0').replace('l','1').replace('I','1');
+                if (s.equals(answer + answer + answer)) save("status", "басылды: " + answer);
                 if (s.equals(answer + answer + answer)) tap(x*screen.getWidth(), y*screen.getHeight());
                 else readButton(screen, i+1, answer);
               }).addOnFailureListener(e -> next(340));
@@ -197,4 +237,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: MathBot-apk
-          
+          path: app/build/outputs/apk/debug/app-debug.apk

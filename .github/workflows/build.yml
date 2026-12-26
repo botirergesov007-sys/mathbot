@@ -1,0 +1,200 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - name: Create project
+        run: |
+          mkdir -p .
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          mkdir -p .
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+          mkdir -p .
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2g
+          EOF
+          mkdir -p app
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+            namespace 'kz.bot.math'
+            compileSdk 34
+            defaultConfig { applicationId 'kz.bot.math'; minSdk 30; targetSdk 34; versionCode 1; versionName '1.0' }
+            compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+          }
+          dependencies { implementation 'com.google.mlkit:text-recognition:16.0.1' }
+          EOF
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="MathBot">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".BotService" android:exported="true"
+                  android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+                <meta-data android:name="android.accessibilityservice" android:resource="@xml/bot"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/bot.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canRetrieveWindowContent="true"
+              android:canPerformGestures="true"
+              android:canTakeScreenshot="true"/>
+          EOF
+          mkdir -p app/src/main/java/kz/bot/math
+          cat > app/src/main/java/kz/bot/math/MainActivity.java <<'EOF'
+          package kz.bot.math;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.Button;
+
+          public class MainActivity extends Activity {
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              Button btn = new Button(this);
+              btn.setText("MathBot қызметін қосу");
+              btn.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+              setContentView(btn);
+            }
+          }
+          EOF
+          mkdir -p app/src/main/java/kz/bot/math
+          cat > app/src/main/java/kz/bot/math/BotService.java <<'EOF'
+          package kz.bot.math;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.accessibilityservice.GestureDescription;
+          import android.graphics.*;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.Display;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
+          import com.google.mlkit.vision.common.InputImage;
+          import com.google.mlkit.vision.text.TextRecognition;
+          import com.google.mlkit.vision.text.TextRecognizer;
+          import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
+          import java.util.regex.*;
+
+          public class BotService extends AccessibilityService {
+            private static final String GAME = "com.winrgames.brainbattle";
+            private static final float[][] BUTTONS = {{.314f,.608f},{.685f,.608f},{.314f,.723f},{.685f,.723f}};
+            private final Handler handler = new Handler(Looper.getMainLooper());
+            private TextRecognizer ocr;
+            private final Runnable loop = this::step;
+
+            @Override protected void onServiceConnected() {
+              ocr = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+              handler.post(loop);
+            }
+            @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
+            @Override public void onInterrupt() {}
+            @Override public void onDestroy() { handler.removeCallbacks(loop); super.onDestroy(); }
+
+            private void next(long ms) { handler.postDelayed(loop, ms); }
+
+            private boolean inGame() {
+              AccessibilityNodeInfo root = getRootInActiveWindow();
+              return root != null && GAME.contentEquals(String.valueOf(root.getPackageName()));
+            }
+
+            private void step() {
+              if (!inGame()) { next(1000); return; }
+              takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
+                @Override public void onSuccess(ScreenshotResult r) {
+                  Bitmap hw = Bitmap.wrapHardwareBuffer(r.getHardwareBuffer(), r.getColorSpace());
+                  Bitmap bmp = hw.copy(Bitmap.Config.ARGB_8888, false);
+                  r.getHardwareBuffer().close();
+                  readQuestion(bmp);
+                }
+                @Override public void onFailure(int code) { next(340); }
+              });
+            }
+
+            // Мәтінді ақ фонда қара етіп шығарады
+            private Bitmap clean(Bitmap src, float l, float t, float r, float b, boolean whiteText) {
+              int x = (int)(l*src.getWidth()), y = (int)(t*src.getHeight());
+              int w = (int)((r-l)*src.getWidth()), h = (int)((b-t)*src.getHeight());
+              int[] p = new int[w*h];
+              src.getPixels(p, 0, w, x, y, w, h);
+              for (int i = 0; i < p.length; i++) {
+                int max = Math.max(Color.red(p[i]), Math.max(Color.green(p[i]), Color.blue(p[i])));
+                int min = Math.min(Color.red(p[i]), Math.min(Color.green(p[i]), Color.blue(p[i])));
+                boolean ink = whiteText ? min > 200 : max < 60;
+                p[i] = ink ? Color.BLACK : Color.WHITE;
+              }
+              return Bitmap.createBitmap(p, w, h, Bitmap.Config.ARGB_8888);
+            }
+
+            private void readQuestion(Bitmap screen) {
+              Bitmap q = clean(screen, .12f, .40f, .88f, .49f, true);
+              ocr.process(InputImage.fromBitmap(q, 0)).addOnSuccessListener(t -> {
+                String s = t.getText().replaceAll("\\s", "")
+                    .replace('x','*').replace('X','*').replace('×','*')
+                    .replace('÷','/').replace(':','/').replace('−','-').replace('–','-');
+                Matcher m = Pattern.compile("(\\d{1,4})([+\\-*/])(\\d{1,4})").matcher(s);
+                if (!m.find()) { next(340); return; }
+                int a = Integer.parseInt(m.group(1)), b = Integer.parseInt(m.group(3));
+                char op = m.group(2).charAt(0);
+                if (op == '/' && b == 0) { next(340); return; }
+                int res = op == '+' ? a+b : op == '-' ? a-b : op == '*' ? a*b : a/b;
+                readButton(screen, 0, String.valueOf(res));
+              }).addOnFailureListener(e -> next(340));
+            }
+
+            private void readButton(Bitmap screen, int i, String answer) {
+              if (i >= BUTTONS.length) { next(340); return; }
+              float x = BUTTONS[i][0], y = BUTTONS[i][1];
+              Bitmap one = clean(screen, x-.13f, y-.033f, x+.13f, y+.033f, false);
+              // Жалғыз цифр нашар танылады, сондықтан үш рет қатар қоямыз
+              Bitmap three = Bitmap.createBitmap(one.getWidth()*3, one.getHeight(), Bitmap.Config.ARGB_8888);
+              Canvas c = new Canvas(three);
+              c.drawColor(Color.WHITE);
+              for (int k = 0; k < 3; k++) c.drawBitmap(one, k*one.getWidth(), 0, null);
+              ocr.process(InputImage.fromBitmap(three, 0)).addOnSuccessListener(t -> {
+                String s = t.getText().replaceAll("\\s", "").replace('O','0').replace('l','1').replace('I','1');
+                if (s.equals(answer + answer + answer)) tap(x*screen.getWidth(), y*screen.getHeight());
+                else readButton(screen, i+1, answer);
+              }).addOnFailureListener(e -> next(340));
+            }
+
+            private void tap(float x, float y) {
+              if (!inGame()) { next(1000); return; }
+              Path path = new Path();
+              path.moveTo(x, y);
+              dispatchGesture(new GestureDescription.Builder()
+                  .addStroke(new GestureDescription.StrokeDescription(path, 0, 50)).build(), null, null);
+              next(350);
+            }
+          }
+          EOF
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MathBot-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
